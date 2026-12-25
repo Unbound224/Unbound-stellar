@@ -2,9 +2,12 @@ import { createHash } from 'node:crypto';
 import { formatAmount, parseAmount } from '../amount.js';
 import { UnboundStellarError } from '../errors.js';
 import { assertTestnet, DEFAULT_BASE_FEE } from '../ledger/tx.js';
-import type { PathCandidate, PathSource } from '../ports.js';
+import type { PathSource } from '../ports.js';
 import type { TrustedAssetRegistry } from '../registry.js';
 import { assetKey, sameAsset, type AssetRef, NETWORK_NAME } from '../types/index.js';
+import { selectWinningRoute } from './ranking.js';
+
+export * from './ranking.js';
 
 export const QUOTE_SCHEMA_VERSION = '1.0';
 export const MAX_SLIPPAGE_BPS = 1000; // 10% hard ceiling, regardless of caller request
@@ -37,6 +40,8 @@ export interface Quote {
   estimatedFeeStroops: number;
   /** number of distinct viable routes seen; a thin-liquidity signal, not depth in value */
   routesConsidered: number;
+  /** human- and machine-readable explanation of why this route won (including any tiebreak) */
+  reason: string;
   issuedAt: string;
   expiresAt: string;
   warnings: string[];
@@ -47,6 +52,10 @@ export interface QuoteDeps {
   registry: TrustedAssetRegistry;
   now?: () => number;
   ttlMs?: number;
+  /** optional base network fee in stroops (defaults to DEFAULT_BASE_FEE) */
+  baseFeeStroops?: number;
+  /** optional XLM valuation in target base units per 1 XLM (10^7 stroops) for cross-asset fee adjustment */
+  xlmPriceInTargetUnits?: bigint;
 }
 
 export async function quoteStrictSend(deps: QuoteDeps, req: QuoteRequest): Promise<Quote> {
@@ -70,7 +79,14 @@ export async function quoteStrictSend(deps: QuoteDeps, req: QuoteRequest): Promi
   if (viable.length === 0) {
     throw new UnboundStellarError('NO_ROUTE', 'no approved liquidity route exists for this pair and amount');
   }
-  const best = pickBest(viable);
+  const selection = selectWinningRoute(viable, {
+    sourceAsset: req.sourceAsset,
+    targetAsset: req.targetAsset,
+    sourceUnits,
+    baseFeeStroops: deps.baseFeeStroops ?? DEFAULT_BASE_FEE,
+    xlmPriceInTargetUnits: deps.xlmPriceInTargetUnits,
+  });
+  const best = selection.winner;
   const minDest = (best.destinationAmount * BigInt(10_000 - req.slippageBps)) / 10_000n;
   if (best.destinationAmount < floor) {
     throw new UnboundStellarError('MIN_OUTPUT_VIOLATION', 'best available output is below the requested minimum');
@@ -91,6 +107,7 @@ export async function quoteStrictSend(deps: QuoteDeps, req: QuoteRequest): Promi
     minDestinationAmount: formatAmount(effectiveMin),
     slippageBps: req.slippageBps,
     path: best.path,
+    reason: selection.reason,
     expiresAt: new Date(now + ttl).toISOString(),
   };
   return {
@@ -99,19 +116,11 @@ export async function quoteStrictSend(deps: QuoteDeps, req: QuoteRequest): Promi
     network: NETWORK_NAME,
     networkPassphrase: deps.pathSource.networkPassphrase,
     ...body,
-    estimatedFeeStroops: DEFAULT_BASE_FEE,
+    estimatedFeeStroops: best.feeStroops,
     routesConsidered: viable.length,
     issuedAt: new Date(now).toISOString(),
     warnings,
   };
-}
-
-function pickBest(cs: PathCandidate[]): PathCandidate {
-  return [...cs].sort((a, b) =>
-    a.destinationAmount === b.destinationAmount
-      ? a.path.length - b.path.length
-      : a.destinationAmount > b.destinationAmount ? -1 : 1,
-  )[0]!;
 }
 
 type DigestBody = Pick<
@@ -123,10 +132,11 @@ type DigestBody = Pick<
   | 'minDestinationAmount'
   | 'slippageBps'
   | 'path'
+  | 'reason'
   | 'expiresAt'
 >;
 
-/** Content-addressed id: any edit to a quote's economic fields changes its id. */
+/** Content-addressed id: any edit to a quote's economic fields or winner reason changes its id. */
 export function quoteDigest(q: DigestBody): string {
   const canon = [
     assetKey(q.sourceAsset),
@@ -136,6 +146,7 @@ export function quoteDigest(q: DigestBody): string {
     q.minDestinationAmount,
     String(q.slippageBps),
     q.path.map(assetKey).join('>'),
+    q.reason,
     q.expiresAt,
   ].join('|');
   return 'q_' + createHash('sha256').update(canon).digest('hex').slice(0, 32);

@@ -12,6 +12,7 @@
   "path": [],
   "estimatedFeeStroops": 100,
   "routesConsidered": 1,
+  "reason": "only viable approved route (fee-adjusted output 72.0000000 USDC, 0 hops)",
   "issuedAt": "2026-11-02T12:00:00.000Z",
   "expiresAt": "2026-11-02T12:01:00.000Z",
   "warnings": ["Indicative quote only; liquidity can change before settlement.", "Only one route found; liquidity is thin."]

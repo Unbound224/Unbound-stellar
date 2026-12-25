@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { parseAmount } from '../src/amount.js';
-import { assertQuoteFresh, assertQuoteIntegrity, quoteStrictSend } from '../src/quotes/quote.js';
+import type { PathCandidate, PathSource } from '../src/ports.js';
+import { assertQuoteFresh, assertQuoteIntegrity, quoteDigest, quoteStrictSend } from '../src/quotes/quote.js';
+import { QuoteSchema } from '../src/quotes/schema.js';
+import { NATIVE, TESTNET_PASSPHRASE } from '../src/types/index.js';
 import { makeWorld } from './helpers.js';
 
 describe('path quotes', () => {
@@ -101,13 +104,101 @@ describe('path quotes', () => {
     expect(Date.parse(q.expiresAt) - w.clock.t).toBe(120_000);
   });
 
-  it('detects tampering and expiry', async () => {
+  it('detects tampering and expiry, including tampering with winner reason', async () => {
     const w = makeWorld();
     await w.seedLiquidity();
     const q = await w.quote();
     assertQuoteIntegrity(q);
+    expect(q.reason).toContain('only viable approved route');
     expect(() => assertQuoteIntegrity({ ...q, minDestinationAmount: '1.0000000' })).toThrowError(/quote id/);
+    expect(() => assertQuoteIntegrity({ ...q, reason: 'tampered reason' })).toThrowError(/quote id/);
+    expect(quoteDigest({ ...q, reason: 'reason-a' })).not.toBe(quoteDigest({ ...q, reason: 'reason-b' }));
     expect(() => assertQuoteFresh(q, w.clock.t + 59_999)).not.toThrow();
     expect(() => assertQuoteFresh(q, w.clock.t + 60_000)).toThrow(/expired/);
+  });
+
+  it('ranks paths by fee-adjusted output and selects higher net output over higher gross output', async () => {
+    const w = makeWorld();
+    w.registry.add(NATIVE);
+    const midA = { code: 'MIDA', issuer: w.issuer.publicKey };
+    const midB = { code: 'MIDB', issuer: w.targetIssuer.publicKey };
+    w.registry.add(midA);
+    w.registry.add(midB);
+
+    const stubPaths = (candidates: PathCandidate[]): PathSource => ({
+      networkPassphrase: TESTNET_PASSPHRASE,
+      findStrictSendPaths: async () => candidates,
+    });
+
+    // Native XLM target: 100.0000200 XLM gross - 500 stroops (0.0000500) = 99.9999700 < 100.0000180 - 100 stroops (0.0000100) = 100.0000080
+    const xlmQuote = await quoteStrictSend(
+      { pathSource: stubPaths([
+        { path: [midA], destinationAmount: parseAmount('100.0000200'), estimatedFeeStroops: 500 },
+        { path: [midB], destinationAmount: parseAmount('100.0000180'), estimatedFeeStroops: 100 },
+      ]), registry: w.registry, now: () => w.clock.t },
+      { sourceAsset: w.SHOP, targetAsset: NATIVE, sourceAmount: '80', slippageBps: 50 },
+    );
+    expect(xlmQuote.path).toEqual([midB]);
+    expect(xlmQuote.estimatedFeeStroops).toBe(100);
+    expect(xlmQuote.reason).toContain('highest fee-adjusted output (100.0000080 vs 99.9999700 XLM across 2 routes)');
+
+    // Issued target with route fee in destination units: 72.50 - 0.80 = 71.70 < 72.00 - 0 = 72.00
+    const usdcQuote = await quoteStrictSend(
+      { pathSource: stubPaths([
+        { path: [midA], destinationAmount: parseAmount('72.5000000'), feeDestinationUnits: parseAmount('0.8000000') },
+        { path: [midB], destinationAmount: parseAmount('72.0000000') },
+      ]), registry: w.registry, now: () => w.clock.t },
+      { sourceAsset: w.SHOP, targetAsset: w.USDC, sourceAmount: '80', slippageBps: 50 },
+    );
+    expect(usdcQuote.path).toEqual([midB]);
+    expect(usdcQuote.reason).toContain('highest fee-adjusted output (72.0000000 vs 71.7000000 USDC across 2 routes)');
+  });
+
+  it('orders equal-output paths deterministically regardless of input order and names the tiebreak', async () => {
+    const w = makeWorld();
+    const alpha = { code: 'ALPHA', issuer: w.issuer.publicKey };
+    const beta = { code: 'BETA', issuer: w.targetIssuer.publicKey };
+    w.registry.add(alpha);
+    w.registry.add(beta);
+
+    const stubPaths = (candidates: PathCandidate[]): PathSource => ({
+      networkPassphrase: TESTNET_PASSPHRASE,
+      findStrictSendPaths: async () => candidates,
+    });
+
+    // Equal output, different hop counts -> tiebreak: fewer_hops
+    const directVsHop = await quoteStrictSend(
+      { pathSource: stubPaths([
+        { path: [alpha], destinationAmount: parseAmount('72.0000000') },
+        { path: [], destinationAmount: parseAmount('72.0000000') },
+      ]), registry: w.registry, now: () => w.clock.t },
+      { sourceAsset: w.SHOP, targetAsset: w.USDC, sourceAmount: '80', slippageBps: 100 },
+    );
+    expect(directVsHop.path).toEqual([]);
+    expect(directVsHop.reason).toBe('tied fee-adjusted output (72.0000000 USDC); tiebreak: fewer_hops (0 vs 1 hops)');
+
+    // Equal output and equal hop counts -> tiebreak: lexical_path, identical quoteId for [A,B] and [B,A]
+    const routeAlpha: PathCandidate = { path: [alpha], destinationAmount: parseAmount('72.0000000') };
+    const routeBeta: PathCandidate = { path: [beta], destinationAmount: parseAmount('72.0000000') };
+    const forward = await quoteStrictSend(
+      { pathSource: stubPaths([routeAlpha, routeBeta]), registry: w.registry, now: () => w.clock.t },
+      { sourceAsset: w.SHOP, targetAsset: w.USDC, sourceAmount: '80', slippageBps: 100 },
+    );
+    const reverse = await quoteStrictSend(
+      { pathSource: stubPaths([routeBeta, routeAlpha]), registry: w.registry, now: () => w.clock.t },
+      { sourceAsset: w.SHOP, targetAsset: w.USDC, sourceAmount: '80', slippageBps: 100 },
+    );
+    expect(forward.path).toEqual([alpha]);
+    expect(reverse.path).toEqual([alpha]);
+    expect(forward.reason).toContain('tiebreak: lexical_path');
+    expect(forward.reason).toBe(reverse.reason);
+    expect(forward.quoteId).toBe(reverse.quoteId);
+
+    // Schema requires non-empty reason
+    expect(QuoteSchema.safeParse(forward).success).toBe(true);
+    expect(QuoteSchema.safeParse({ ...forward, reason: '' }).success).toBe(false);
+    const withoutReason: Record<string, unknown> = { ...forward };
+    delete withoutReason.reason;
+    expect(QuoteSchema.safeParse(withoutReason).success).toBe(false);
   });
 });
