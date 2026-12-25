@@ -13,6 +13,7 @@ export * from './settlement/signing.js';
 export * from './settlement/submit.js';
 export * from './indexer/event.js';
 export * from './indexer/indexer.js';
+export * from './indexer/escrow-events.js';
 export * from './rpc/horizon.js';
 export * from './quotes/schema.js';
 export * from './service/server.js';

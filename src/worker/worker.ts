@@ -29,7 +29,7 @@ export class ChainWorker {
   private stopSignal: (() => void) | undefined;
 
   constructor(
-    private readonly parts: { watcher: HashWatcher; indexer?: Indexer },
+    private readonly parts: { watcher: HashWatcher; indexer?: Indexer; escrowIndexer?: Indexer },
     private readonly opts: WorkerOptions = {},
   ) {}
 
@@ -41,6 +41,7 @@ export class ChainWorker {
       this.metrics.resolved += w.resolved;
       this.metrics.expired += w.expired;
       if (this.parts.indexer) this.metrics.indexerPublished += (await this.parts.indexer.pollOnce()).published;
+      if (this.parts.escrowIndexer) this.metrics.indexerPublished += (await this.parts.escrowIndexer.pollOnce()).published;
       this.metrics.consecutiveFailures = 0;
       this.metrics.lastError = null;
       this.metrics.lastSuccessAt = new Date((this.opts.now ?? Date.now)()).toISOString();
