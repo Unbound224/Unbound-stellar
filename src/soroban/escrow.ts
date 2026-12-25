@@ -176,6 +176,35 @@ export interface SorobanRpcPort {
   simulateRead(tx: Transaction): Promise<xdr.ScVal>;
 }
 
+export interface RawSorobanContractEvent {
+  id: string;
+  contractId: string;
+  ledger: number;
+  ledgerClosedAt: string;
+  txHash: string;
+  topics: xdr.ScVal[];
+  value: xdr.ScVal;
+  inSuccessfulContractCall?: boolean;
+}
+
+export type GetSorobanEventsRequest =
+  | { contractId: string; startLedger: number; limit: number; cursor?: never }
+  | { contractId: string; cursor: string; limit: number; startLedger?: never };
+
+export interface GetSorobanEventsResponse {
+  events: RawSorobanContractEvent[];
+  cursor: string;
+  latestLedger: number;
+  oldestLedger: number;
+}
+
+/** Soroban RPC event-streaming capabilities for cursor-based contract event ingestion. */
+export interface SorobanEventsRpcPort {
+  readonly networkPassphrase: string;
+  getLatestLedger(): Promise<{ sequence: number }>;
+  getEvents(req: GetSorobanEventsRequest): Promise<GetSorobanEventsResponse>;
+}
+
 /** What unbound-stellar's gateway (and through it unbound-core) needs from the escrow. */
 export interface RedemptionEscrow {
   readonly contractId: string;
@@ -304,7 +333,7 @@ export function escrowAmount(r: EscrowedReturn): string {
  * `SorobanRpcPort` over Stellar RPC (`rpc.Server`). Exercised against soroban-testnet.stellar.org
  * (see docs/DEPLOYMENT.md); Testnet only.
  */
-export class StellarRpcSorobanPort implements SorobanRpcPort {
+export class StellarRpcSorobanPort implements SorobanRpcPort, SorobanEventsRpcPort {
   readonly networkPassphrase = TESTNET_PASSPHRASE;
   private readonly server: rpc.Server;
 
@@ -331,5 +360,35 @@ export class StellarRpcSorobanPort implements SorobanRpcPort {
     const retval = (sim as rpc.Api.SimulateTransactionSuccessResponse).result?.retval;
     if (!retval) throw new UnboundStellarError('ESCROW_INVALID', 'read simulation returned no value');
     return retval;
+  }
+
+  async getLatestLedger(): Promise<{ sequence: number }> {
+    const latest = await this.server.getLatestLedger();
+    return { sequence: latest.sequence };
+  }
+
+  async getEvents(req: GetSorobanEventsRequest): Promise<GetSorobanEventsResponse> {
+    const filters: rpc.Api.EventFilter[] = [{ type: 'contract', contractIds: [req.contractId] }];
+    const res =
+      req.cursor !== undefined
+        ? await this.server.getEvents({ filters, cursor: req.cursor, limit: req.limit })
+        : await this.server.getEvents({ filters, startLedger: req.startLedger, limit: req.limit });
+    return {
+      latestLedger: res.latestLedger,
+      oldestLedger: res.oldestLedger,
+      cursor: res.cursor,
+      events: res.events
+        .filter((e): e is rpc.Api.EventResponse & { contractId: Contract } => e.type === 'contract' && Boolean(e.contractId))
+        .map((e) => ({
+          id: e.id,
+          contractId: e.contractId.contractId(),
+          ledger: e.ledger,
+          ledgerClosedAt: e.ledgerClosedAt,
+          txHash: e.txHash,
+          topics: e.topic,
+          value: e.value,
+          ...(e.inSuccessfulContractCall !== undefined ? { inSuccessfulContractCall: e.inSuccessfulContractCall } : {}),
+        })),
+    };
   }
 }
