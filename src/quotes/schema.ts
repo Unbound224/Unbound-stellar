@@ -20,6 +20,7 @@ export const QuoteSchema = z
     path: z.array(Asset),
     estimatedFeeStroops: z.number().int(),
     routesConsidered: z.number().int(),
+    reason: z.string().min(1),
     issuedAt: z.string(),
     expiresAt: z.string(),
     warnings: z.array(z.string()),

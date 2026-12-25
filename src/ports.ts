@@ -10,6 +10,10 @@ export interface PathCandidate {
   /** intermediate assets only (excludes source and destination) */
   path: AssetRef[];
   destinationAmount: bigint;
+  /** optional route or pool fee denominated in destination asset base units */
+  feeDestinationUnits?: bigint;
+  /** optional transaction fee override in XLM stroops (defaults to base fee) */
+  estimatedFeeStroops?: number;
 }
 
 export interface PathSource {

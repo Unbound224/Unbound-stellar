@@ -8,7 +8,7 @@
   },
   "quote": {
     "schemaVersion": "1.0",
-    "quoteId": "q_4a7bb42a09a68850100dfa9c4b9956b9",
+    "quoteId": "q_4241389e47d387b33f1425448f8938e5",
     "network": "TESTNET",
     "networkPassphrase": "Test SDF Network ; September 2015",
     "sourceAsset": {
@@ -24,6 +24,7 @@
     "minDestinationAmount": "71.2800000",
     "slippageBps": 100,
     "path": [],
+    "reason": "only viable approved route (fee-adjusted output 72.0000000 USDC, 0 hops)",
     "expiresAt": "2026-11-02T12:01:00.000Z",
     "estimatedFeeStroops": 100,
     "routesConsidered": 1,

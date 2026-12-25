@@ -104,6 +104,7 @@ describe('gateway service over HTTP (SimulatedLedger behind it)', () => {
     const q = (await call('POST', '/gateway/v1/quote', quoteIn)).json;
     const base = { sourceAccount: w.user.publicKey, destinationAccount: w.user.publicKey, idempotencyKey: 'k1' };
     expect((await call('POST', '/gateway/v1/settlement', { ...base, quote: { ...q, minDestinationAmount: '0.0000001' } })).json.error.code).toBe('QUOTE_TAMPERED');
+    expect((await call('POST', '/gateway/v1/settlement', { ...base, quote: { ...q, reason: 'edited winner reason' } })).json.error.code).toBe('QUOTE_TAMPERED');
     expect((await call('POST', '/gateway/v1/settlement', { ...base, destinationAccount: w.stranger.publicKey, quote: q })).json.error.code).toBe('NO_TRUSTLINE');
     w.clock.t += 61_000;
     expect((await call('POST', '/gateway/v1/settlement', { ...base, quote: q })).json.error.code).toBe('QUOTE_EXPIRED');
